@@ -1,9 +1,1 @@
-{
-  "name": "Stocktake Scanner",
-  "short_name": "Stocktake",
-  "start_url": "./",
-  "display": "standalone",
-  "background_color": "#f4f6f4",
-  "theme_color": "#14251f",
-  "icons": []
-}
+{"name":"Stocktake Scanner","short_name":"Stocktake","start_url":"./","display":"standalone","background_color":"#f4f6f4","theme_color":"#14251f","icons":[]}
