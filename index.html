@@ -67,7 +67,8 @@ footer{text-align:center;color:#718078;font-size:12px;padding:10px 20px 28px}
  <h2>Export this stocktake</h2>
  <p class="muted">Excel includes embedded barcode pictures. The Google Sheets CSV uses an IMAGE formula to display barcode pictures in Google Sheets (internet required).</p>
  <div class="row"><button id="xlsxBtn" class="primary">Export Excel (.xlsx)</button><button id="csvBtn">Google Sheets CSV</button></div>
- <p class="muted" style="margin-bottom:0">Import the CSV using Google Sheets → File → Import → Upload.</p>
+ <button id="lightspeedBtn" class="dark" style="width:100%;margin-top:10px">Lightspeed R-Series CSV</button>
+ <p class="muted" style="margin-bottom:0">Google Sheets CSV includes barcode pictures. Lightspeed export contains only ID and Count, ready for an R-Series inventory count upload. Use the same barcode identifier type (for example UPC or EAN) for every item.</p>
 </section>
 <section class="panel">
  <div class="row"><h2 style="flex:2;margin:0">Stocktake history</h2><span class="pill" id="historyBadge">0 saved</span></div>
@@ -83,12 +84,15 @@ footer{text-align:center;color:#718078;font-size:12px;padding:10px 20px 28px}
 'use strict';
 const KEY='stocktake_scanner_v1';
 const $=id=>document.getElementById(id);
-let data={sessions:[],activeId:null}, cameraRunning=false, detectionLock=false, lastCode='', lastAt=0;
+let data={sessions:[],activeId:null}, cameraRunning=false, detectionLock=false, lastCode='', lastAt=0, candidateCode='', candidateCount=0;
 const now=()=>new Date().toISOString(), uid=()=>Math.random().toString(36).slice(2,10);
 const fmt=d=>new Date(d).toLocaleString();
 function load(){try{const v=JSON.parse(localStorage.getItem(KEY)||'null');if(v&&Array.isArray(v.sessions))data=v;}catch(e){}
  if(!data.sessions.length){const s={id:uid(),name:'Stocktake 1',created:now(),updated:now(),items:[]};data.sessions.push(s);data.activeId=s.id;save();}
- if(!active())data.activeId=data.sessions[0].id;}
+ if(!active())data.activeId=data.sessions[0].id;
+ // Older stocktakes did not store scan times. Preserve their original saved order
+ // as closely as possible by assigning sequential timestamps once, then save.
+ let migrated=false;for(const session of data.sessions){const base=Date.parse(session.created)||Date.now();session.items.forEach((item,index)=>{if(!item.scannedAt){item.scannedAt=new Date(base+index).toISOString();migrated=true;}});}if(migrated)save();}
 function save(){localStorage.setItem(KEY,JSON.stringify(data));}
 function active(){return data.sessions.find(s=>s.id===data.activeId);}
 function safe(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -97,31 +101,35 @@ function barcodeSvg(value){const svg=document.createElementNS('http://www.w3.org
 function barcodeDataUrl(value){const svg=barcodeSvg(value);return svg?'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg):'';}
 function render(){const s=active();if(!s)return;$('sessionName').textContent=s.name;$('sessionDate').textContent='Started '+fmt(s.created);
  const total=s.items.reduce((a,x)=>a+x.qty,0);$('lineCount').textContent=s.items.length;$('totalQty').textContent=total;$('itemBadge').textContent=s.items.length+' barcode lines';
- $('inventoryList').innerHTML=s.items.length?s.items.slice().sort((a,b)=>a.code.localeCompare(b.code)).map(x=>`<div class="item"><img class="barcode-preview" alt="Barcode ${safe(x.code)}" src="${barcodeDataUrl(x.code)}"><div><strong>${safe(x.code)}</strong><div class="muted">Barcode</div><div class="item-actions"><button data-edit="${safe(x.code)}">Edit quantity</button><button class="danger" data-delete="${safe(x.code)}">Delete</button></div></div><div class="qty">${x.qty}</div></div>`).join(''):'<p class="muted">No items yet. Scan a barcode to begin.</p>';
+ $('inventoryList').innerHTML=s.items.length?s.items.slice().sort((a,b)=>(a.scannedAt||'').localeCompare(b.scannedAt||'')).map(x=>`<div class="item"><img class="barcode-preview" alt="Barcode ${safe(x.code)}" src="${barcodeDataUrl(x.code)}"><div><strong>${safe(x.code)}</strong><div class="muted">Barcode</div><div class="item-actions"><button data-edit="${safe(x.code)}">Edit quantity</button><button class="danger" data-delete="${safe(x.code)}">Delete</button></div></div><div class="qty">${x.qty}</div></div>`).join(''):'<p class="muted">No items yet. Scan a barcode to begin.</p>';
  $('historyBadge').textContent=data.sessions.length+' saved';$('historyList').innerHTML=data.sessions.slice().sort((a,b)=>b.created.localeCompare(a.created)).map(x=>`<div class="row" style="padding:9px 0;border-bottom:1px solid #edf0ed"><div><strong>${safe(x.name)}</strong><div class="muted">${fmt(x.created)} · ${x.items.length} barcodes · ${x.items.reduce((a,i)=>a+i.qty,0)} total</div></div><button data-open="${x.id}" ${x.id===data.activeId?'disabled':''}>${x.id===data.activeId?'Current':'Open'}</button></div>`).join('');}
 function notice(t){$('notice').textContent=t;}
 function addItem(code,qty){code=code.trim();qty=Number(qty);if(!validBarcode(code)){notice('Enter a valid barcode (at least 3 letters or numbers).');return;}if(!Number.isInteger(qty)||qty<1){notice('Quantity must be a whole number greater than zero.');return;}
- const s=active(),found=s.items.find(x=>x.code===code);if(found)found.qty+=qty;else s.items.push({code,qty});s.updated=now();save();render();$('barcodeInput').value='';$('quantityInput').value='1';$('barcodeInput').focus();notice((found?'Updated':'Added')+' '+code+' — total quantity '+(found?found.qty:qty)+'.');}
+ const s=active(),found=s.items.find(x=>x.code===code);if(found)found.qty+=qty;else s.items.push({code,qty,scannedAt:now()});s.updated=now();save();render();$('barcodeInput').value='';$('quantityInput').value='1';$('barcodeInput').focus();notice((found?'Updated':'Added')+' '+code+' — total quantity '+(found?found.qty:qty)+'.');}
 $('addBtn').onclick=() => addItem($('barcodeInput').value,$('quantityInput').value);
 $('barcodeInput').addEventListener('keydown',e=>{if(e.key==='Enter')addItem($('barcodeInput').value,$('quantityInput').value)});
 $('inventoryList').addEventListener('click',e=>{const edit=e.target.closest('[data-edit]'),del=e.target.closest('[data-delete]');if(edit){const s=active(),x=s.items.find(i=>i.code===edit.dataset.edit),v=prompt('Set total quantity for '+x.code,x.qty);if(v===null)return;const n=Number(v);if(!Number.isInteger(n)||n<0){alert('Enter a whole number of zero or more.');return;}if(n===0)s.items=s.items.filter(i=>i!==x);else x.qty=n;s.updated=now();save();render();}if(del){const code=del.dataset.delete;if(confirm('Delete barcode '+code+'?')){const s=active();s.items=s.items.filter(i=>i.code!==code);save();render();}}});
 $('newSession').onclick=()=>{const name=prompt('Name this stocktake:','Stocktake '+(data.sessions.length+1));if(name===null)return;const s={id:uid(),name:name.trim()||'Stocktake '+(data.sessions.length+1),created:now(),updated:now(),items:[]};data.sessions.push(s);data.activeId=s.id;save();render();};
 $('historyList').addEventListener('click',e=>{const b=e.target.closest('[data-open]');if(b){data.activeId=b.dataset.open;save();render();}});
 
-function stopCamera(){if(!cameraRunning)return;try{Quagga.offDetected(onDetected);Quagga.stop();}catch(e){}cameraRunning=false;$('scannerPanel').classList.add('hidden');$('scanBtn').disabled=false;}
+function stopCamera(){if(!cameraRunning)return;try{Quagga.offDetected(onDetected);Quagga.stop();}catch(e){}cameraRunning=false;candidateCode='';candidateCount=0;$('scannerPanel').classList.add('hidden');$('scanBtn').disabled=false;}
 function onDetected(result){if(detectionLock||!result||!result.codeResult)return;const code=result.codeResult.code||'';const format=result.codeResult.format||'';
  // Restrict to numeric EAN/UPC and supported retail formats; don't accept QR.
  if(!validBarcode(code))return;
+ // Require two consecutive matching reads before accepting a result.
+ // This filters many one-frame misreads without making scanning feel sluggish.
+ if(code===candidateCode)candidateCount++;else{candidateCode=code;candidateCount=1;}
+ if(candidateCount<2)return;
  const t=Date.now();if(code===lastCode&&t-lastAt<1800)return;lastCode=code;lastAt=t;detectionLock=true;
- $('barcodeInput').value=code;stopCamera();notice('Detected '+code+' ('+format+'). Enter quantity, then tap Add quantity.');detectionLock=false;
+ $('barcodeInput').value=code;stopCamera();notice('Confirmed '+code+' ('+format+'). Enter quantity, then tap Add quantity.');detectionLock=false;
 }
 async function startCamera(){
  if(!window.Quagga){notice('The barcode engine did not load. Check internet access and reload the page.');return;}
- $('scannerPanel').classList.remove('hidden');$('scanBtn').disabled=true;
+ $('scannerPanel').classList.remove('hidden');$('scanBtn').disabled=true;candidateCode='';candidateCount=0;
  const config={
   inputStream:{name:'Live',type:'LiveStream',target:$('scannerHost'),constraints:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},area:{top:'22%',right:'3%',left:'3%',bottom:'22%'}},
   locator:{patchSize:'medium',halfSample:false},
-  numOfWorkers:0,frequency:15,locate:true,
+  numOfWorkers:0,frequency:8,locate:true,
   decoder:{readers:['ean_reader','ean_8_reader','upc_reader','upc_e_reader','code_128_reader','code_39_reader','i2of5_reader']}
  };
  try{
@@ -151,9 +159,11 @@ $('photoInput').addEventListener('change',e=>{
 });
 function download(blob,name){const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);}
 function filename(s){return (s.name||'stocktake').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'stocktake';}
-$('csvBtn').onclick=()=>{const s=active(),rows=[['Barcode image','Barcode','Quantity']];s.items.slice().sort((a,b)=>a.code.localeCompare(b.code)).forEach(x=>{const url='https://bwipjs-api.metafloor.com/?bcid=code128&text='+encodeURIComponent(x.code)+'&scale=3&includetext';rows.push(['=IMAGE("'+url+'")',x.code,x.qty]);});const csv=rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');download(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}),filename(s)+'-google-sheets.csv');};
+$('csvBtn').onclick=()=>{const s=active(),rows=[['Barcode image','Barcode','Quantity']];s.items.slice().sort((a,b)=>(a.scannedAt||'').localeCompare(b.scannedAt||'')).forEach(x=>{const url='https://bwipjs-api.metafloor.com/?bcid=code128&text='+encodeURIComponent(x.code)+'&scale=3&includetext';rows.push(['=IMAGE("'+url+'")',x.code,x.qty]);});const csv=rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');download(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}),filename(s)+'-google-sheets.csv');};
+// Lightspeed Retail R-Series inventory-count import: two columns only, ID and Count.
+$('lightspeedBtn').onclick=()=>{const s=active();if(!s.items.length){notice('There are no items to export yet.');return;}const rows=[['ID','Count']];s.items.slice().sort((a,b)=>(a.scannedAt||'').localeCompare(b.scannedAt||'')).forEach(x=>rows.push([x.code,x.qty]));const csv=rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');download(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}),filename(s)+'-lightspeed-r-series-count.csv');notice('Lightspeed R-Series inventory count CSV exported. Upload it to Inventory > Inventory Counts.');};
 async function svgToPng(value){const svg=barcodeSvg(value);if(!svg)throw new Error('Could not render barcode '+value);const blob=new Blob([svg],{type:'image/svg+xml'}),url=URL.createObjectURL(blob);try{const img=new Image();img.src=url;await img.decode();const canvas=document.createElement('canvas');canvas.width=500;canvas.height=130;const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,500,130);const scale=Math.min(480/img.width,100/img.height),w=img.width*scale,h=img.height*scale;ctx.drawImage(img,(500-w)/2,(130-h)/2,w,h);return await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(new Error('Image conversion failed')),'image/png'));}finally{URL.revokeObjectURL(url);}}
-$('xlsxBtn').onclick=async()=>{const s=active();if(!s.items.length){notice('There are no items to export yet.');return;}const btn=$('xlsxBtn');btn.disabled=true;btn.textContent='Preparing spreadsheet…';try{if(!window.ExcelJS)throw new Error('Spreadsheet library did not load.');const wb=new ExcelJS.Workbook();wb.creator='Stocktake Scanner';wb.created=new Date();const ws=wb.addWorksheet('Stocktake');ws.columns=[{header:'Barcode image',key:'image',width:28},{header:'Barcode',key:'barcode',width:22},{header:'Quantity',key:'quantity',width:14}];ws.getRow(1).height=24;ws.getRow(1).font={bold:true,color:{argb:'FFFFFFFF'}};ws.getRow(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF14251F'}};const items=s.items.slice().sort((a,b)=>a.code.localeCompare(b.code));for(const x of items){const r=ws.addRow({barcode:x.code,quantity:x.qty});r.height=58;const png=await svgToPng(x.code),buf=await png.arrayBuffer(),imageId=wb.addImage({buffer:buf,extension:'png'});ws.addImage(imageId,{tl:{col:0,row:r.number-1},br:{col:1,row:r.number}});r.getCell(2).numFmt='@';r.getCell(3).numFmt='0';}ws.views=[{state:'frozen',ySplit:1}];ws.autoFilter='A1:C'+(items.length+1);const summary=wb.addWorksheet('Stocktake info');summary.addRows([['Stocktake',s.name],['Started',fmt(s.created)],['Exported',fmt(now())],['Barcode lines',items.length],['Total quantity',items.reduce((a,x)=>a+x.qty,0)]]);summary.getColumn(1).width=22;summary.getColumn(2).width=34;summary.getColumn(1).font={bold:true};const out=await wb.xlsx.writeBuffer();download(new Blob([out],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),filename(s)+'.xlsx');notice('Excel spreadsheet exported.');}catch(e){alert('Export failed: '+e.message);notice('Please retry while connected to the internet.');}finally{btn.disabled=false;btn.textContent='Export Excel (.xlsx)';}};
+$('xlsxBtn').onclick=async()=>{const s=active();if(!s.items.length){notice('There are no items to export yet.');return;}const btn=$('xlsxBtn');btn.disabled=true;btn.textContent='Preparing spreadsheet…';try{if(!window.ExcelJS)throw new Error('Spreadsheet library did not load.');const wb=new ExcelJS.Workbook();wb.creator='Stocktake Scanner';wb.created=new Date();const ws=wb.addWorksheet('Stocktake');ws.columns=[{header:'Barcode image',key:'image',width:28},{header:'Barcode',key:'barcode',width:22},{header:'Quantity',key:'quantity',width:14}];ws.getRow(1).height=24;ws.getRow(1).font={bold:true,color:{argb:'FFFFFFFF'}};ws.getRow(1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF14251F'}};const items=s.items.slice().sort((a,b)=>(a.scannedAt||'').localeCompare(b.scannedAt||''));for(const x of items){const r=ws.addRow({barcode:x.code,quantity:x.qty});r.height=58;const png=await svgToPng(x.code),buf=await png.arrayBuffer(),imageId=wb.addImage({buffer:buf,extension:'png'});ws.addImage(imageId,{tl:{col:0,row:r.number-1},br:{col:1,row:r.number}});r.getCell(2).numFmt='@';r.getCell(3).numFmt='0';}ws.views=[{state:'frozen',ySplit:1}];ws.autoFilter='A1:C'+(items.length+1);const summary=wb.addWorksheet('Stocktake info');summary.addRows([['Stocktake',s.name],['Started',fmt(s.created)],['Exported',fmt(now())],['Barcode lines',items.length],['Total quantity',items.reduce((a,x)=>a+x.qty,0)]]);summary.getColumn(1).width=22;summary.getColumn(2).width=34;summary.getColumn(1).font={bold:true};const out=await wb.xlsx.writeBuffer();download(new Blob([out],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),filename(s)+'.xlsx');notice('Excel spreadsheet exported.');}catch(e){alert('Export failed: '+e.message);notice('Please retry while connected to the internet.');}finally{btn.disabled=false;btn.textContent='Export Excel (.xlsx)';}};
 load();render();
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
 })();
